@@ -6,7 +6,6 @@
 #   run.sh https://mdm.example.com                 # снаружи
 #   run.sh https://mdm.example.com --internal      # из подсети, где разрешён веб-интерфейс
 #   run.sh https://mdm.example.com --scep-proxy    # + /scep-proxy
-#   run.sh https://mdm.example.com --no-waf-probe  # не слать тестовые строки с сигнатурами атак
 #   run.sh https://mdm.example.com --dpi           # вмешательство на пути (DPI / ТСПУ)
 #   run.sh https://mdm.example.com --ws-hold 120   # держать websocket агента N секунд: рвёт ли его прокси
 #   run.sh https://mdm.example.com --capture [if]  # захват tcpdump во время проверки (нужен sudo)
@@ -15,20 +14,18 @@
 #   run.sh https://mdm.example.com --compare папка # сравнить с прошлым аудитом (папка или ringo.txt)
 #   run.sh https://mdm.example.com --token JWT     # точная версия Ringo (/api/v1/version); или RINGO_TOKEN
 #   run.sh https://mdm.example.com --swagger файл  # своя схема API вместо скачанной/локальной
-#   run.sh https://mdm.example.com --no-save-schema # не сохранять новую схему сервера в schemas/
+#   run.sh https://mdm.example.com --save-schema # сохранить новый снимок схемы сервера в schemas/
 #
-# Схема API: сначала скачивается с сервера (/api/v1/documentation-json). Если она закрыта —
-# берётся schemas/swagger_<версия>.json по версии, определённой по маршрутам. Эндпоинты,
-# которых нет в схеме этой версии, не проверяются. Схема сервера, которой ещё нет среди снимков,
-# сохраняется в schemas/ (с токеном — как swagger_<версия>.json) — так копятся снимки версий.
+# Схема API берётся с сервера. Если Swagger закрыт, при известной версии можно использовать
+# одноимённый локальный снимок. Встроенный список проверок доступен без схемы.
 #
-# Проверки WAF и DPI неинвазивны: тестовые строки идут в query/теле с заведомо
-# невалидными данными, приложение ничего не создаёт. Запускать только по своей инфраструктуре.
+# Проверки Ringo используют запросы чтения. WAF оценивается по ответам на эти запросы.
 #
 # Устройство: lib/*.sh — общие функции, checks/NN_раздел/NN_проверка.sh — по файлу на проверку, по порядку.
 # Коды возврата: 0 — всё ок, 1 — есть WARN, 2 — есть FAIL. Совместимо с bash 3.2 (macOS).
 
 set -u
+umask 077
 
 MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$MOD_DIR/../.." && pwd)"
@@ -38,14 +35,14 @@ usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 
 HOST="${1:-}"
 [[ "$HOST" == -* ]] && HOST=""
-INTERNAL=0; CHECK_SCEP_PROXY=0; WAF_PROBE=1; DPI_PROBE=0; CAPTURE=0; CAP_IFACE=""; PCAP_FILE=""
-OUT_DIR=""; COMPARE=""; API_TOKEN="${RINGO_TOKEN:-}"; SWAGGER_FILE=""; SAVE_SCHEMA=1; WS_HOLD=0
+INTERNAL=0; CHECK_SCEP_PROXY=0; DPI_PROBE=0; CAPTURE=0; CAP_IFACE=""; PCAP_FILE=""
+OUT_DIR=""; COMPARE=""; API_TOKEN="${RINGO_TOKEN:-}"; SWAGGER_FILE=""; SAVE_SCHEMA=0; WS_HOLD=0
 shift || true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --internal)     INTERNAL=1 ;;
     --scep-proxy)   CHECK_SCEP_PROXY=1 ;;
-    --no-waf-probe) WAF_PROBE=0 ;;
+    --no-waf-probe) : ;; # совместимость со старыми командами запуска
     --dpi)          DPI_PROBE=1 ;;
     --ws-hold)      WS_HOLD="${2:-0}"; shift ;;
     --capture)      CAPTURE=1; DPI_PROBE=1
@@ -55,6 +52,7 @@ while [[ $# -gt 0 ]]; do
     --compare)      COMPARE="${2:-}"; shift ;;
     --token)        API_TOKEN="${2:-}"; shift ;;
     --swagger)      SWAGGER_FILE="${2:-}"; shift ;;
+    --save-schema)  SAVE_SCHEMA=1 ;;
     --no-save-schema) SAVE_SCHEMA=0 ;;
     -h|--help)      usage; exit 0 ;;
     *) echo "Неизвестный параметр: $1"; usage; exit 1 ;;

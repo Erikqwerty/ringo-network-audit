@@ -4,8 +4,8 @@
 
 | Задача | Файл |
 |---|---|
-| новый эндпоинт Ringo | `modules/ringo/lib/endpoints.sh` (маршруты устройств из swagger добавляются сами) |
-| логика вердикта эндпоинта | `endpoint_verdict` в `modules/ringo/checks/20_endpoints/20_endpoints.sh` |
+| новый эндпоинт Ringo | `modules/ringo/lib/endpoints.sh` (разрешённый список запросов чтения) |
+| логика вердикта эндпоинта | `endpoint_verdict` в `modules/ringo/lib/endpoints.sh` |
 | HTTP-проба, разбор ответа NestJS | `modules/ringo/lib/http.sh` |
 | TLS, цепочка, сертификат | `modules/ringo/checks/10_tls/` (файл на проверку); имена и заглушки — `lib/tls.sh` |
 | любая другая проверка | `modules/<модуль>/checks/NN_раздел/NN_проверка.sh` — карта разделов в README |

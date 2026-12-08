@@ -16,7 +16,7 @@ if [[ -n "$API_OPS" ]]; then
 else
   printf " API:    %sсхемы нет — эндпоинты проверяются по встроенному списку без учёта версии%s\n" "$D" "$N"
 fi
-[[ -n "$API_DIFF" ]] && printf " Отличия: маршруты устройств %s\n" "$API_DIFF"
+[[ -n "$VERSION_NOTE" ]] && printf " Версия: %s\n" "$VERSION_NOTE"
 if [[ -n "$SCHEMA_SAVED" ]]; then
   printf " Снимок: новая схема сохранена в schemas/%s%s%s\n" "$BD" "$(basename "$SCHEMA_SAVED")" "$N"
   is_versioned "$SCHEMA_SAVED" || \

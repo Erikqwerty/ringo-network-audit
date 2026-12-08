@@ -1,21 +1,29 @@
 # shellcheck shell=bash
-# Агент открывает сессию socket.io через прокси (polling-handshake). Пробуем EIO=4 (socket.io v3+), затем EIO=3.
-# Итог: OK — сессия выдана; FAIL — нет. Задаёт EIO для проверки websocket.
+# Проверяем HTTP 200 и пакет открытия Engine.IO. Идентификатор сессии остаётся во временном файле.
 
 prog "   %s…%s" "$D" "$N"
-# EIO=4 (socket.io v3+) отвечает «0{...}», EIO=3 (v2) — «<длина>:0{...}»
 EIO=""
-det_new "socket.io: polling-handshake"
-det_kv "Что проверяется" "агент Ringo открывает сессию socket.io через прокси; ответ «0{…sid…}» — сессия выдана"
+det_new "Socket.IO: polling-handshake"
 for e in 4 3; do
-  sio=$(curl -s -k -m 10 "$HOST/socket.io/?EIO=$e&transport=polling" 2>/dev/null | head -c 80 | tr -d '\r\n')
-  det_sec "Попытка EIO=$e"; det_cmd curl -sk -m 10 "$HOST/socket.io/?EIO=$e&transport=polling"; det_text "${sio:-(пустой ответ)}"
-  if [[ "$sio" =~ ^([0-9]+:)?0\{ ]]; then EIO=$e; break; fi
+  sio_url="$HOST/socket.io/?EIO=$e&transport=polling"
+  sio_code=$(curl -q -s -m 10 -o "$TMP.sio" -w '%{http_code}' -- "$sio_url" 2>/dev/null)
+  det_sec "Попытка EIO=$e"
+  det_cmd curl -q -s -m 10 "$sio_url"
+  det_kv "Ответ" "HTTP ${sio_code:-000}"
+  if [[ "$sio_code" == 200 ]] && perl -MJSON::PP=decode_json -0777 -e '
+    my $reply = <> // "";
+    exit 1 unless $reply =~ /\A(?:[0-9]+:)?0(\{.*?\})(?=\z|[0-9]+:|\x1e)/s;
+    my $value = eval { decode_json($1) };
+    exit !(ref($value) eq "HASH" && ($value->{sid} // "") ne "" && ($value->{pingInterval} // 0) > 0);
+  ' "$TMP.sio"; then
+    EIO=$e; break
+  fi
 done
 clear_line
 if [[ -n "$EIO" ]]; then
-  printf "   %s polling-handshake EIO=%s %s(%s…)%s\n" "$(badge OK)" "$EIO" "$D" "${sio:0:40}" "$N"; count OK
+  printf "   %s polling-handshake EIO=%s — транспорт отвечает\n" "$(badge OK)" "$EIO"; count OK
 else
-  printf "   %s polling-handshake не прошёл %s(ответ: %s)%s\n" "$(badge FAIL)" "$D" "${sio:0:50}" "$N"; count FAIL "socket.io: polling-handshake не прошёл"
+  printf "   %s polling-handshake не прошёл (последний ответ HTTP %s)\n" "$(badge FAIL)" "${sio_code:-000}"
+  count FAIL "socket.io: polling-handshake не прошёл"
 fi
 det_ref

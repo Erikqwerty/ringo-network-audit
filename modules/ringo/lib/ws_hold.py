@@ -17,7 +17,7 @@
 #        причины: done — время вышло (закрыли мы); close:<код> — пришёл close-кадр;
 #                 disconnect — сервер отключил socket.io; eof — TCP закрыт без close-кадра;
 #                 rst — сброс; silent — данные перестали идти; fail:<этап> — не подключились
-import base64, os, socket, ssl, struct, sys, time
+import base64, hashlib, hmac, os, socket, ssl, struct, sys, time
 
 name, ip, port, eio, total = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], float(sys.argv[5])
 MON = None
@@ -34,28 +34,48 @@ class Gone(Exception):
     pass
 
 
-def connect():
-    t0 = time.time()
-    s = socket.create_connection((ip, port), timeout=10)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    t = ctx.wrap_socket(s, server_hostname=name)
-    key = base64.b64encode(os.urandom(16)).decode()
-    t.sendall(("GET /socket.io/?EIO=%s&transport=websocket HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n"
-               "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n"
-               "User-Agent: ringo-audit\r\n\r\n" % (eio, name, key)).encode())
-    buf = b""
-    while b"\r\n\r\n" not in buf:
-        d = t.recv(4096)
-        if not d:
-            raise Gone("upgrade")
-        buf += d
-    head, rest = buf.split(b"\r\n\r\n", 1)
-    code = head.split(b" ", 2)[1].decode() if head.startswith(b"HTTP/") else "000"
-    if code != "101":
-        raise Gone("upgrade-%s" % code)
-    return t, rest, int((time.time() - t0) * 1000)
+def connect(protocol):
+    started = time.monotonic()
+    conn = socket.create_connection((ip, port), timeout=10)
+    stream = None
+    try:
+        stream = ssl.create_default_context().wrap_socket(conn, server_hostname=name)
+        key = base64.b64encode(os.urandom(16)).decode()
+        authority = name if port == 443 else f"{name}:{port}"
+        request = (
+            f"GET /socket.io/?EIO={protocol}&transport=websocket HTTP/1.1\r\nHost: {authority}\r\n"
+            f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\nUser-Agent: ringo-audit\r\n\r\n"
+        )
+        stream.sendall(request.encode())
+        received = b""
+        while b"\r\n\r\n" not in received and len(received) < 65536:
+            chunk = stream.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+        head, separator, remaining = received.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        parts = lines[0].split(b" ", 2)
+        code = parts[1] if separator and len(parts) > 1 and lines[0].startswith(b"HTTP/") else b"000"
+        if code != b"101":
+            raise Gone(f"upgrade-{code.decode(errors='replace')}")
+        headers = {}
+        for line in lines[1:]:
+            field, _, value = line.partition(b":")
+            headers[field.lower()] = value.strip()
+        expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        connection = [value.strip() for value in headers.get(b"connection", b"").lower().split(b",")]
+        if (
+            not hmac.compare_digest(headers.get(b"sec-websocket-accept", b""), expected)
+            or headers.get(b"upgrade", b"").lower() != b"websocket"
+            or b"upgrade" not in connection
+        ):
+            raise Gone("invalid-upgrade")
+        return stream, remaining, int((time.monotonic() - started) * 1000)
+    except (OSError, Gone):
+        (stream or conn).close()
+        raise
 
 
 def send(t, text, op=1):
@@ -115,29 +135,30 @@ def stop_now(t_end):
 
 
 def session(n, t_end):
-    global eio
     say("start", n)
+    protocol = "4" if eio == "auto" else eio
     try:
-        if eio == "auto":
-            try:
-                eio = "4"
-                t, rest, ms = connect()
-            except Gone:
-                eio = "3"
-                t, rest, ms = connect()
-        else:
-            t, rest, ms = connect()
-    except Gone as e:
-        return "fail:%s" % e, 0, 0, 0, False
+        try:
+            t, rest, ms = connect(protocol)
+        except Gone as error:
+            if eio != "auto" or str(error) != "upgrade-400":
+                raise
+            protocol = "3"
+            t, rest, ms = connect(protocol)
+    except Gone as error:
+        return f"fail:{error}", 0, 0, 0, False
+    except ssl.SSLCertVerificationError:
+        return "fail:tls-cert", 0, 0, 0, False
     except socket.timeout:
         return "fail:timeout", 0, 0, 0, False
-    except (ssl.SSLError, OSError) as e:
-        return "fail:%s" % ("rst" if "reset" in str(e).lower() else "tcp"), 0, 0, 0, False
+    except OSError as error:
+        return "fail:%s" % ("rst" if "reset" in str(error).lower() else "tcp"), 0, 0, 0, False
     r = Reader(t, rest)
     born = time.time()
     pings, ping_iv, ping_to, auth_err = 0, 25.0, 20.0, False
     last_rx, last_tx = time.time(), time.time()
     reason = "done"
+    engine_open = False
     try:
         while True:
             if stop_now(t_end):
@@ -147,9 +168,10 @@ def session(n, t_end):
                     pass
                 break
             age = int(time.time() - born)
-            mon_tick("ok", ms, "websocket открыт %d с, ping %d" % (age, pings))
+            if engine_open:
+                mon_tick("ok", ms, "транспорт Socket.IO открыт %d с, ping %d" % (age, pings))
             # EIO=3: ping шлёт клиент
-            if eio == "3" and time.time() - last_tx >= ping_iv:
+            if protocol == "3" and time.time() - last_tx >= ping_iv:
                 send(t, "2"); last_tx = time.time()
             t.settimeout(1.0)
             try:
@@ -177,6 +199,7 @@ def session(n, t_end):
                     ping_iv, ping_to = o.get("pingInterval", 25000) / 1000.0, o.get("pingTimeout", 20000) / 1000.0
                 except ValueError:
                     pass
+                engine_open = True
                 say("open", n, ms, int(ping_iv), int(ping_to))
                 send(t, "40"); last_tx = time.time()
             elif msg == "2":                      # EIO=4: ping сервера — отвечаем pong
@@ -186,7 +209,7 @@ def session(n, t_end):
             elif msg.startswith("40"):
                 say("ns", n, "ok")
             elif msg.startswith("44"):
-                say("ns", n, "error", msg[2:200]); auth_err = True
+                say("ns", n, "error"); auth_err = True
             elif msg.startswith("41") or msg == "1":
                 reason = "disconnect"
                 break

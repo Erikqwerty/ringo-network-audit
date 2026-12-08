@@ -10,16 +10,19 @@ MON_DIR="${MON_DIR:-$LOGDIR/monitor}"
 NC_G=(); [[ "$(uname -s)" == Darwin ]] && NC_G=(-G "$M_TIMEOUT")
 
 # одна проба; пишет в $MON_DIR/t<idx>.log строку «раунд|время|статус|мс|подробности»
-# статус: ok — ответ есть; err — ответ есть, но ошибка сервера (5xx); fail — ответа нет
+# Статус: ok — ответ есть; err — ошибка сервера или проверки health; fail — ответа нет.
 mon_probe() {
-  local i="$1" tg="$2" rnd="$3" st="ok" ms=0 det="" out rc code tc ta tf tt rip t0 h p stage
+  local i="$1" tg="$2" rnd="$3" st="ok" ms=0 det="" out rc code tc ta tf tt rip t0 h p stage health_body="" http_body=/dev/null
   case "$tg" in
     http://*|https://*)
-      out=$(curl -skv -o /dev/null -m "$M_TIMEOUT" \
+      if [[ -n "$RINGO_URL" && "$tg" == "${RINGO_URL%/}/health" ]]; then
+        health_body=$(mktemp) && http_body=$health_body
+      fi
+      out=$(curl -q -sv -o "$http_body" -m "$M_TIMEOUT" \
             -w '\nW %{http_code} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total} %{remote_ip}\n' "$tg" 2>&1); rc=$?
       read -r _ code tc ta tf tt rip <<<"$(grep '^W ' <<<"$out" | tail -1)"
       ms=$(awk -v x="${tt:-0}" 'BEGIN{printf "%d", x*1000}')
-      if [[ "${code:-000}" == "000" ]]; then
+      if [[ "${code:-000}" == "000" ]] || (( rc != 0 )); then
         st="fail"; stage="tcp"
         grep -q '^\* Connected to' <<<"$out" && stage="tls"
         grep -qiE 'Server hello|SSL connection using' <<<"$out" && stage="http"
@@ -37,8 +40,18 @@ mon_probe() {
       else
         # IP ответившего узла: за DNS round-robin видно, какой узел даёт ошибки
         det="HTTP $code${rip:+ · $rip} · TCP $(awk -v x="$tc" 'BEGIN{printf "%d", x*1000}') · TLS $(awk -v x="$ta" 'BEGIN{printf "%d", x*1000}') · 1-й байт $(awk -v x="$tf" 'BEGIN{printf "%d", x*1000}') мс"
-        [[ "$code" =~ ^5 ]] && st="err"
-      fi ;;
+        if [[ "$code" =~ ^5 ]]; then st="err"
+        elif [[ -n "$health_body" ]]; then
+          case "$code" in
+            200)
+              if ringo_health_ok "$health_body"; then det="$det · backend и БД доступны"
+              else st="err"; det="$det · health не подтвердил доступность backend и БД"; fi ;;
+            401|403|404) det="$det · health недоступен с этой точки" ;;
+            *) st="err"; det="$det · неожиданный ответ health" ;;
+          esac
+        fi
+      fi
+      [[ -z "$health_body" ]] || rm -f -- "$health_body" ;;
     ping:*)
       h="${tg#ping:}"
       if [[ "$(uname -s)" == Darwin ]]; then out=$(ping -n -c 1 -W $((M_TIMEOUT*1000)) "$h" 2>&1); rc=$?
@@ -113,8 +126,8 @@ if (( DO_MON )) && [[ -z "$REBUILD" ]]; then
     MON_T=()
     if [[ -n "$RINGO_URL" ]]; then
       u="${RINGO_URL%/}"
-      MON_T+=("$u/" "$u/scep?operation=GetCACaps" "$u/agent/manifest" "$u/socket.io/?EIO=4&transport=polling"
-              "ws:$u" "$(host_of "$u"):443" "ping:$(host_of "$u")")
+      MON_T+=("$u/health" "$u/" "$u/scep?operation=GetCACaps" "$u/agent/manifest" "$u/socket.io/?EIO=4&transport=polling"
+              "ws:$u" "$(host_of "$u"):443")
     fi
     (( ${WATCH:-0} )) || MON_T+=("courier.push.apple.com:5223" "api.push.apple.com:443" "albert.apple.com:443" "identity.apple.com:443")
   fi
@@ -178,7 +191,7 @@ if (( DO_MON )) && [[ -z "$REBUILD" ]]; then
   MON_ROUNDS=$(min_sent)
   MON_ENDED="$(date '+%Y-%m-%d %H:%M:%S')"
   printf '%s\n' "${MON_T[@]}" >"$MON_DIR/targets.txt"
-  printf 'MON_STARTED=%q\nMON_ENDED=%q\nMON_ROUNDS=%q\nM_INTERVAL=%q\nM_TIMEOUT=%q\n' \
-    "$MON_STARTED" "$MON_ENDED" "$MON_ROUNDS" "$M_INTERVAL" "$M_TIMEOUT" >"$MON_DIR/meta.txt"
+  write_metadata "$MON_DIR/meta.json" MON_STARTED "$MON_STARTED" MON_ENDED "$MON_ENDED" \
+    MON_ROUNDS "$MON_ROUNDS" M_INTERVAL "$M_INTERVAL" M_TIMEOUT "$M_TIMEOUT"
   echo "Мониторинг остановлен: не меньше $MON_ROUNDS проб на цель."
 fi
