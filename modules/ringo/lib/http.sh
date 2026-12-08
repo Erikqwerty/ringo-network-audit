@@ -3,11 +3,15 @@
 # Подключается через source из modules/ringo/run.sh; сам не запускается.
 
 # ---------- запрос: "<code> <size> <ms> <сигнатура>", тело ответа — в $TMP ----------
-probe() { # путь из списка GET-запросов
-  local path="$1" out rc code size t tc ta tf stage stub="-"
+WAF_CANARY_HEADER='X-Ringo-Audit-Canary: 1'
+
+probe() { # путь из списка GET-запросов, необязательный режим waf-canary
+  local path="$1" mode="${2:-}" out rc code size t tc ta tf stage stub="-" headers=()
+  [[ "$mode" == waf-canary ]] && headers=(-H "$WAF_CANARY_HEADER")
   : >"$TMP"
   printf '%s\n' "$HOST$path" >"$TMP.url"
-  out=$(curl -q -s -v -m 10 -o "$TMP" -w '%{http_code} %{size_download} %{time_total} %{time_connect} %{time_appconnect} %{time_starttransfer}' -- "$HOST$path" 2>"$TMP.v"); rc=$?
+  printf '%s\n' "$mode" >"$TMP.mode"
+  out=$(curl -q -s -v -m 10 ${headers[@]+"${headers[@]}"} -o "$TMP" -w '%{http_code} %{size_download} %{time_total} %{time_connect} %{time_appconnect} %{time_starttransfer}' -- "$HOST$path" 2>"$TMP.v"); rc=$?
   read -r code size t tc ta tf <<<"${out:-000 0 0 0 0 0}"
   # время до первого байта — отдельно от загрузки (probe работает в подоболочке, поэтому через файл)
   awk -v x="${tf:-0}" 'BEGIN{printf "%d", x*1000}' >"$TMP.t"
@@ -26,7 +30,7 @@ probe() { # путь из списка GET-запросов
     stub="haproxy-503"
   elif [[ "$code" == "503" && "$size" == "107" ]]; then
     stub="haproxy-503?"
-  elif [[ "$code" =~ ^(403|406|429|451|501|999)$ ]] && grep -Eqi "$BLOCK_RE" "$TMP" 2>/dev/null; then
+  elif [[ "$code" =~ ^(403|406|413|418|429|451|501|999)$ ]] && grep -Eqi "$BLOCK_RE" "$TMP" 2>/dev/null; then
     stub="waf-block"
   elif [[ "$code" =~ ^[45] ]] && app_status "$code"; then
     stub="app"
@@ -64,7 +68,7 @@ report_headers() {
   awk '/^< / {
     value = substr($0, 3); sub(/\r$/, "", value); lower = tolower(value)
     if (lower ~ /^http\/[0-9.]+ [0-9][0-9][0-9]/ ||
-        lower ~ /^(server|date|content-type|content-length|connection|via|x-request-id|cf-ray): /) print value
+        lower ~ /^(server|date|content-type|content-length|connection|via|x-request-id|cf-ray|x-ringo-audit-canary): /) print value
   }' "$TMP.v"
 }
 
@@ -95,9 +99,10 @@ stub_desc() {
 }
 det_probe() {
   [[ -n "$DET" ]] || return 0
-  local url; url=$(cat "$TMP.url")
+  local url mode; url=$(cat "$TMP.url"); mode=$(cat "$TMP.mode")
   det_sec "Запрос"
-  det_cmd curl -q -sS -m 10 "$url"
+  if [[ "$mode" == waf-canary ]]; then det_cmd curl -q -sS -m 10 -H "$WAF_CANARY_HEADER" "$url"
+  else det_cmd curl -q -sS -m 10 "$url"; fi
   det_sec "Ответ"
   report_headers >>"$DET"
   det_kv "Размер тела" "$(wc -c <"$TMP" | tr -d ' ') Б"

@@ -40,6 +40,7 @@ interactive_menu() {
     ask "URL сервера" "https://mdm.example.com"; RINGO_URL="$REPLY"
     yesno "Запуск изнутри разрешённой подсети (--internal)?" n && R_INTERNAL=1
     yesno "Проверять /scep-proxy?" n && R_SCEPPROXY=1
+    yesno "На WAF настроено контрольное правило (--waf-check)?" n && R_WAF_CHECK=1
     yesno "Проверка вмешательства на пути (DPI / ТСПУ)?" n && R_DPI=1
     if yesno "Держать websocket агента 2 минуты (не рвёт ли его прокси)?" n; then R_WSHOLD=120; fi
     if yesno "Захват tcpdump во время проверки (нужен sudo)?" n; then

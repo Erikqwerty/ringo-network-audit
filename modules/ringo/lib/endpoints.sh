@@ -66,6 +66,10 @@ endpoint_body_ok() {
 # Читает path, public, code, stub, size и INTERNAL; устанавливает status и verdict.
 endpoint_verdict() {
   status=INFO
+  if [[ "$stub" == waf-block ]]; then
+    status=WARN; verdict="ответ HTTP $code похож на блокировку WAF — проверьте её журнал"
+    return 0
+  fi
   case "$code" in
     000)
       [[ "$public" == 1 || "$INTERNAL" == 1 ]] && status=FAIL
@@ -73,9 +77,7 @@ endpoint_verdict() {
     301|302|303|307|308)
       verdict="перенаправление HTTP $code" ;;
     401|403|444)
-      if [[ "$stub" == waf-block ]]; then
-        status=WARN; verdict="ответ похож на блокировку WAF — проверьте её журнал"
-      elif [[ "$public" == 0 && "$INTERNAL" == 0 ]]; then
+      if [[ "$public" == 0 && "$INTERNAL" == 0 ]]; then
         verdict="доступ с этой точки ограничен (HTTP $code)"
       elif [[ "$stub" == app ]] && requires_credentials "$path"; then
         verdict="ответ формата приложения HTTP $code, нужны данные авторизации"

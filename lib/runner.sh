@@ -27,6 +27,7 @@ run_ringo() {
   local args=("$RINGO_URL")
   (( R_INTERNAL ))  && args+=(--internal)
   (( R_SCEPPROXY )) && args+=(--scep-proxy)
+  (( R_WAF_CHECK && ! R_WAF_DISABLED )) && args+=(--waf-check)
   (( R_DPI ))       && args+=(--dpi)
   (( ${R_WSHOLD:-0} > 0 )) && args+=(--ws-hold "$R_WSHOLD")
   [[ -n "$R_CAPTURE" ]] && args+=(--capture "$R_CAPTURE" --pcap "$LOGDIR/ringo_capture.pcap")

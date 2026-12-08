@@ -8,7 +8,7 @@
 # Запуск без аргументов — интерактивное меню. Без вопросов:
 #   ./audit.sh --full https://mdm.example.com [--internal] [--capture IFACE] [--duration S]
 #                      полный аудит: проверки чтения Ringo + Apple (все хосты, обе роли) + мониторинг (60 с)
-#   ./audit.sh --ringo https://mdm.example.com [--internal] [--scep-proxy] [--no-waf-probe] [--dpi] [--capture IFACE]
+#   ./audit.sh --ringo https://mdm.example.com [--internal] [--scep-proxy] [--waf-check] [--no-waf-probe] [--dpi] [--capture IFACE]
 #                      [--ws-hold S]   (держать websocket агента S секунд: не рвёт ли его прокси; в --full — 120 с)
 #                      [--compare results/<домен>_<дата>_<время>]   (сравнить с прошлым аудитом, например эталонного сервера)
 #   ./audit.sh --watch https://mdm.example.com [--interval S] [--duration S]
@@ -42,12 +42,12 @@ FULL_MON_SECONDS=60   # мониторинг в полном аудите, ес�
 
 # ---------- параметры ----------
 DO_RINGO=0; DO_APPLE=0; DO_MON=0; FULL=0
-RINGO_URL=""; R_INTERNAL=0; R_SCEPPROXY=0; R_DPI=0; R_CAPTURE=""; R_COMPARE=""; R_WSHOLD=""
+RINGO_URL=""; R_INTERNAL=0; R_SCEPPROXY=0; R_WAF_CHECK=0; R_WAF_DISABLED=0; R_DPI=0; R_CAPTURE=""; R_COMPARE=""; R_WSHOLD=""
 A_ROLE="both"; A_TIMEOUT=4; A_EXTRA=""
 M_TARGETS=(); M_INTERVAL=""; M_COUNT=0; M_DURATION=0; M_TIMEOUT=5; WATCH=0
 REPORT=""; OPEN_REPORT=1; INTERACTIVE=1; FORCE_MENU=0; REBUILD=""; RUN_DUR=""; ARCHIVE=0; DIFF_A=""; DIFF_B=""
 
-usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
   INTERACTIVE=0
@@ -56,7 +56,8 @@ while [[ $# -gt 0 ]]; do
     --ringo)        DO_RINGO=1; RINGO_URL="${2:-}"; shift ;;
     --internal)     R_INTERNAL=1 ;;
     --scep-proxy)   R_SCEPPROXY=1 ;;
-    --no-waf-probe) : ;; # совместимость со старыми командами запуска
+    --waf-check)    R_WAF_CHECK=1 ;;
+    --no-waf-probe) R_WAF_DISABLED=1 ;;
     --dpi)          R_DPI=1 ;;
     --capture)      R_CAPTURE="${2:-}"; shift ;;
     --compare)      R_COMPARE="${2:-}"; shift ;;

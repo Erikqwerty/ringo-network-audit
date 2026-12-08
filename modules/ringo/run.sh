@@ -6,6 +6,7 @@
 #   run.sh https://mdm.example.com                 # снаружи
 #   run.sh https://mdm.example.com --internal      # из подсети, где разрешён веб-интерфейс
 #   run.sh https://mdm.example.com --scep-proxy    # + /scep-proxy
+#   run.sh https://mdm.example.com --waf-check     # контрольное правило для GET /enroll
 #   run.sh https://mdm.example.com --dpi           # вмешательство на пути (DPI / ТСПУ)
 #   run.sh https://mdm.example.com --ws-hold 120   # держать websocket агента N секунд: рвёт ли его прокси
 #   run.sh https://mdm.example.com --capture [if]  # захват tcpdump во время проверки (нужен sudo)
@@ -31,18 +32,19 @@ MOD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$MOD_DIR/../.." && pwd)"
 SCHEMA_DIR="$ROOT/schemas"
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
 
 HOST="${1:-}"
 [[ "$HOST" == -* ]] && HOST=""
-INTERNAL=0; CHECK_SCEP_PROXY=0; DPI_PROBE=0; CAPTURE=0; CAP_IFACE=""; PCAP_FILE=""
+INTERNAL=0; CHECK_SCEP_PROXY=0; WAF_CHECK=0; WAF_DISABLED=0; DPI_PROBE=0; CAPTURE=0; CAP_IFACE=""; PCAP_FILE=""
 OUT_DIR=""; COMPARE=""; API_TOKEN="${RINGO_TOKEN:-}"; SWAGGER_FILE=""; SAVE_SCHEMA=0; WS_HOLD=0
 shift || true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --internal)     INTERNAL=1 ;;
     --scep-proxy)   CHECK_SCEP_PROXY=1 ;;
-    --no-waf-probe) : ;; # совместимость со старыми командами запуска
+    --waf-check)    WAF_CHECK=1 ;;
+    --no-waf-probe) WAF_DISABLED=1 ;;
     --dpi)          DPI_PROBE=1 ;;
     --ws-hold)      WS_HOLD="${2:-0}"; shift ;;
     --capture)      CAPTURE=1; DPI_PROBE=1
