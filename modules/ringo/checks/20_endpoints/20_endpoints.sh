@@ -2,7 +2,7 @@
 # GET-запросы диагностики. Набор операций API используется только для необязательных проверок.
 
 ROWS=()
-N_PROBED=0; N_503=0
+N_PROBED=0; N_503=0; WAF_BLOCK_COUNT=0
 SLOW_MS=1000
 CUR_GROUP=""
 N_TOTAL=${#ENDPOINTS[@]}; i=0
@@ -33,6 +33,10 @@ for row in "${ENDPOINTS[@]}"; do
     verdict="$verdict. Первая попытка: $(net_hint $(stub_rc "$first"))"
   fi
   det_probe_verdict "$stub" "$tf" "$ms"
+  if [[ "$stub" == waf-block ]]; then
+    ((WAF_BLOCK_COUNT++))
+    det_waf_trace
+  fi
   if [[ "$code" != 000 ]] && (( tf > SLOW_MS )); then
     det_kv "Медленный ответ" "первый байт через $tf мс"
   fi

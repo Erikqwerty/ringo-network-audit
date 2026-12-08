@@ -180,6 +180,53 @@ echo "▸ Ringo 3.2: версия и HTTP-вердикты без сети"
   exit "$FAILS"
 ); r=$?; FAILS=$((FAILS + r))
 
+echo "▸ WAF: признаки блокировки и контрольное правило без сети"
+(
+  . "$ROOT/lib/util.sh"
+  . "$ROOT/modules/ringo/lib/endpoints.sh"
+  . "$ROOT/modules/ringo/lib/http.sh"
+  . "$ROOT/modules/ringo/lib/waf.sh"
+  OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+  HOST=https://example.invalid; TMP="$OUT/body"; BLOCK_RE='request rejected'
+  curl() {
+    local output="" arg marked=0
+    while (( $# )); do
+      arg=$1; shift
+      if [[ "$arg" == -o ]]; then output=$1; shift; fi
+      if [[ "$arg" == "$WAF_CANARY_HEADER" ]]; then marked=1; fi
+    done
+    if (( marked )); then
+      printf 'Request rejected. Support ID: CONTROL-01\n' >"$output"
+      printf '< HTTP/1.1 403 Forbidden\n< X-Ringo-Audit-Canary: blocked\n' >&2
+      printf '403 40 0.1 0.01 0.02 0.05'
+    else
+      printf 'Enrollment page\n' >"$output"
+      printf '< HTTP/1.1 200 OK\n' >&2
+      printf '200 16 0.1 0.01 0.02 0.05'
+    fi
+  }
+  read -r baseline _ _ _ <<<"$(probe /enroll)"
+  baseline_marker=0; waf_canary_marker && baseline_marker=1
+  read -r control _ _ stub <<<"$(probe /enroll waf-canary)"
+  control_marker=0; waf_canary_marker && control_marker=1
+  waf_canary_result "$baseline" "$baseline_marker" "$control" "$control_marker"
+  check "HTTP 403 и маркер подтверждают контрольное правило" \
+    '[[ "$WAF_STATUS" == OK && "$stub" == waf-block ]]'
+  waf_canary_result 200 0 403 0
+  check "HTTP 403 без маркера не подтверждает правило" '[[ "$WAF_STATUS" == WARN ]]'
+  waf_canary_result 200 0 200 0
+  check "обычный успешный ответ без блокировки не подтверждает правило" '[[ "$WAF_STATUS" == WARN ]]'
+  waf_canary_result 403 0 403 1
+  check "базовая блокировка делает сравнение неинформативным" '[[ "$WAF_STATUS" == INFO ]]'
+  printf '< HTTP/1.1 100 Continue\n< X-Ringo-Audit-Canary: blocked\n< HTTP/2 403\n' >"$TMP.v"
+  check "маркер считается только в конечном HTTP-ответе" '! waf_canary_marker'
+  path=/enroll; public=1; INTERNAL=1; code=413; stub=waf-block
+  endpoint_verdict
+  check "HTTP 413 со страницей WAF оставляет подсказку о журнале" \
+    '[[ "$status" == WARN && "$verdict" == *WAF* && "$verdict" == *413* ]]'
+  exit "$FAILS"
+); r=$?; FAILS=$((FAILS + r))
+
 echo "▸ отчёт: новый формат и чтение старых результатов"
 (
   . "$ROOT/lib/util.sh"
@@ -213,6 +260,14 @@ echo "▸ режим полного прогона и выдержка WebSocket
   bash "$OUT/audit.sh" --full https://example.invalid --no-waf-probe --report "$OUT/run/report.html" --no-open >/dev/null
   check "полный прогон без флага DPI пропускает активную проверку пути" \
     'grep -q "Аргумент: --ws-hold" "$OUT/run/ringo.txt" && ! grep -q -- "--dpi" "$OUT/run/ringo.txt"'
+  check "полный прогон по умолчанию не включает контрольное правило" \
+    '! grep -q -- "--waf-check" "$OUT/run/ringo.txt"'
+  bash "$OUT/audit.sh" --ringo https://example.invalid --waf-check --report "$OUT/waf/report.html" --no-open >/dev/null
+  check "явная проверка WAF передаётся модулю" 'grep -q -- "--waf-check" "$OUT/waf/ringo.txt"'
+  bash "$OUT/audit.sh" --full https://example.invalid --no-waf-probe --waf-check \
+    --report "$OUT/no-waf/report.html" --no-open >/dev/null
+  check "отключение WAF-проверки имеет приоритет над явным флагом и полным прогоном" \
+    '! grep -q -- "--waf-check" "$OUT/no-waf/ringo.txt"'
   before="$(cat "$OUT/run/results.txt")"
   bash "$OUT/audit.sh" --rebuild "$OUT/run" --ringo https://example.invalid --no-open >/dev/null
   check "пересборка не запускает сетевые модули даже при переданном --ringo" \
