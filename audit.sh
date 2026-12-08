@@ -7,7 +7,7 @@
 #
 # Запуск без аргументов — интерактивное меню. Без вопросов:
 #   ./audit.sh --full https://mdm.example.com [--internal] [--capture IFACE] [--duration S]
-#                      полный аудит: Ringo со всеми проверками + Apple (все хосты, обе роли) + мониторинг (60 с)
+#                      полный аудит: проверки чтения Ringo + Apple (все хосты, обе роли) + мониторинг (60 с)
 #   ./audit.sh --ringo https://mdm.example.com [--internal] [--scep-proxy] [--no-waf-probe] [--dpi] [--capture IFACE]
 #                      [--ws-hold S]   (держать websocket агента S секунд: не рвёт ли его прокси; в --full — 120 с)
 #                      [--compare results/<домен>_<дата>_<время>]   (сравнить с прошлым аудитом, например эталонного сервера)
@@ -35,14 +35,14 @@
 # Совместимо с bash 3.2 (macOS).
 
 set -u
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ORIG_ARGS="$*"
 FULL_MON_SECONDS=60   # мониторинг в полном аудите, если не задан --duration/--count
 
 # ---------- параметры ----------
 DO_RINGO=0; DO_APPLE=0; DO_MON=0; FULL=0
-RINGO_URL=""; R_INTERNAL=0; R_SCEPPROXY=0; R_WAF=1; R_DPI=0; R_CAPTURE=""; R_COMPARE=""; R_WSHOLD=""
+RINGO_URL=""; R_INTERNAL=0; R_SCEPPROXY=0; R_DPI=0; R_CAPTURE=""; R_COMPARE=""; R_WSHOLD=""
 A_ROLE="both"; A_TIMEOUT=4; A_EXTRA=""
 M_TARGETS=(); M_INTERVAL=""; M_COUNT=0; M_DURATION=0; M_TIMEOUT=5; WATCH=0
 REPORT=""; OPEN_REPORT=1; INTERACTIVE=1; FORCE_MENU=0; REBUILD=""; RUN_DUR=""; ARCHIVE=0; DIFF_A=""; DIFF_B=""
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
     --ringo)        DO_RINGO=1; RINGO_URL="${2:-}"; shift ;;
     --internal)     R_INTERNAL=1 ;;
     --scep-proxy)   R_SCEPPROXY=1 ;;
-    --no-waf-probe) R_WAF=0 ;;
+    --no-waf-probe) : ;; # совместимость со старыми командами запуска
     --dpi)          R_DPI=1 ;;
     --capture)      R_CAPTURE="${2:-}"; shift ;;
     --compare)      R_COMPARE="${2:-}"; shift ;;
@@ -86,10 +86,10 @@ done
 
 (( FORCE_MENU )) && INTERACTIVE=1
 
-# полный аудит: все модули и все проверки, которые не требуют прав и ввода
+# Полный аудит объединяет три модуля. DPI и захват включаются отдельными флагами.
 apply_full() {
   [[ -n "$RINGO_URL" ]] && DO_RINGO=1
-  R_SCEPPROXY=1; R_DPI=1; R_WAF=1
+  R_SCEPPROXY=1
   DO_APPLE=1; A_ROLE=both
   [[ " $A_EXTRA " == *" --all "* ]] || A_EXTRA="$A_EXTRA --all"
   [[ -n "$R_WSHOLD" ]] || R_WSHOLD=120
@@ -114,6 +114,7 @@ apply_full() {
 # --diff: только сравнить два готовых запуска
 if [[ -n "$DIFF_A" ]]; then
   for x in "$DIFF_A" "$DIFF_B"; do
+    report_dir_safe "$x" || { echo "--diff: папка содержит ссылки или специальные файлы: $x"; exit 1; }
     [[ -f "$x/results.txt" ]] || { echo "--diff: в «${x}» нет results.txt (это не папка запуска мастера)"; exit 1; }
   done
   DIFF_OUT="${REPORT:-$DIFF_B/diff.html}"
@@ -128,21 +129,25 @@ fi
 # --rebuild: только пересобрать report.html из сохранённых логов прошлого запуска
 RESULTS=()
 if [[ -n "$REBUILD" ]]; then
-  [[ -f "$REBUILD/run.txt" ]] || { echo "--rebuild: в $REBUILD нет run.txt (это не папка запуска мастера)"; exit 1; }
-  INTERACTIVE=0; LOGDIR="$(cd "$REBUILD" && pwd)"; REPORT="$LOGDIR/report.html"; RUN_T0=$SECONDS
-  # shellcheck disable=SC1090
-  . "$LOGDIR/run.txt"
+  report_dir_safe "$REBUILD" || { echo "--rebuild: папка содержит ссылки или специальные файлы: $REBUILD"; exit 1; }
+  INTERACTIVE=0; DO_RINGO=0; DO_APPLE=0; DO_MON=0; FULL=0; WATCH=0
+  LOGDIR="$(cd "$REBUILD" && pwd -P)"; REPORT="$LOGDIR/report.html"; RUN_T0=$SECONDS
+  RUN_DATE=""; RUN_DUR=""; RINGO_URL=""
+  load_metadata "$LOGDIR/run" RUN_DATE RUN_DUR RINGO_URL || {
+    echo "--rebuild: отсутствуют или повреждены метаданные запуска в $LOGDIR"; exit 1;
+  }
   if [[ -f "$LOGDIR/results.txt" ]]; then
-    while IFS='|' read -r name log rest; do
-      [[ -z "$name" ]] && continue
-      [[ -f "$log" ]] || log="$LOGDIR/$(basename "$log")"      # папку могли перенести
-      RESULTS+=("$name|$log|$rest")
+    while IFS='|' read -r name log rc _; do
+      [[ -n "$name" ]] || continue
+      log="$(report_log_path "$LOGDIR" "$log")" || continue
+      [[ "$rc" =~ ^[012]$ ]] || rc=2
+      RESULTS+=("$name|$log|$rc|$(summary_of "$log")|")
     done <"$LOGDIR/results.txt"
   fi
   if [[ -f "$LOGDIR/monitor/targets.txt" ]]; then
     DO_MON=1; MON_DIR="$LOGDIR/monitor"; MON_T=()
     while IFS= read -r x; do [[ -n "$x" ]] && MON_T+=("$x"); done <"$MON_DIR/targets.txt"
-    [[ -f "$MON_DIR/meta.txt" ]] && . "$MON_DIR/meta.txt"
+    load_metadata "$MON_DIR/meta" MON_STARTED MON_ENDED MON_ROUNDS M_INTERVAL M_TIMEOUT || true
   fi
 fi
 
@@ -177,7 +182,9 @@ mkdir -p "$LOGDIR" || { echo "Не удалось создать $LOGDIR"; exit 
 # мониторинг: модуль сам проверяет DO_MON/REBUILD и рисует таблицу до Ctrl-C или --count/--duration
 . "$ROOT/modules/monitor/monitor.sh"
 
-[[ -n "$REBUILD" ]] || printf 'RUN_DATE=%q\nRUN_DUR=%q\nORIG_ARGS=%q\nRINGO_URL=%q\n' "$RUN_DATE" "$((SECONDS - RUN_T0))" "$ORIG_ARGS" "$RINGO_URL" >"$LOGDIR/run.txt"
+if [[ -z "$REBUILD" ]]; then
+  write_metadata "$LOGDIR/run.json" RUN_DATE "$RUN_DATE" RUN_DUR "$((SECONDS - RUN_T0))" RINGO_URL "$RINGO_URL" || exit 1
+fi
 build_report; RC=$?
 echo "${BD}Отчёт:${N} $REPORT"
 echo "${D}Папка: $LOGDIR${N}"

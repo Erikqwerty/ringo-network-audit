@@ -55,24 +55,12 @@ resp_explain() { # «МЕТОД /путь» код message
 API_OPS=""   # операции текущей схемы; пусто — схемы нет, фильтрации нет
 API_FILE=""; API_RESP=""
 api_has() { [[ -z "$API_OPS" ]] || grep -qFx "$1" <<<"$API_OPS"; }   # "МЕТОД /путь" без query
-# маршруты, которых в swagger нет никогда (socket.io, статика UI)
-api_known() { [[ "$1" =~ ^[A-Z]+\ /(agent|mdm|enroll|scep|api)(/|$) && "$1" != *documentation-json ]]; }   # swagger себя не описывает
-# операции устройств (не /api/v1 — тех слишком много и они для администратора)
-device_ops() { grep -E '^[A-Z]+ /(agent|mdm|enroll|scep)' | sort -u; }
-
 swagger_label() { # путь к локальной схеме -> версия по имени файла
   local b; b="$(basename "$1" .json)"
   case "$b" in swagger) echo "3.x" ;; swagger_*) echo "${b#swagger_}" ;; *) echo "$b" ;; esac
 }
 # снимок с точной версией в имени: swagger_3.2.0.json (а не swagger_3.x.json или swagger_3.x_<дата>_<хеш>.json)
 is_versioned() { [[ "$(basename "$1")" =~ ^swagger_[0-9]+(\.[0-9]+)+\.json$ ]]; }
-local_swagger() { # семейство 2|3 -> лучший снимок семейства: свежая точная версия, иначе 3.x, иначе свежий авто-снимок
-  local fam="$1" f
-  f=$(ls "$SCHEMA_DIR"/swagger_"$fam".*.json 2>/dev/null | while read -r x; do is_versioned "$x" && echo "$x"; done | sort -V | tail -1)
-  [[ -z "$f" && -f "$SCHEMA_DIR/swagger_$fam.x.json" ]] && f="$SCHEMA_DIR/swagger_$fam.x.json"
-  [[ -z "$f" ]] && f=$(ls "$SCHEMA_DIR"/swagger_"$fam".x_*.json 2>/dev/null | sort | tail -1)
-  echo "$f"
-}
 ops_hash() { cksum | awk '{printf "%08x", $1}'; }   # stdin: отсортированные операции
 # снимок с тем же набором операций, что у схемы сервера (точные версии — в приоритете). stdin: операции
 schema_match() {
@@ -106,75 +94,72 @@ save_schema() { # файл схемы
   return 0
 }
 
-# RINGO_FAM=3|2|"" — семейство версий; RINGO_VER — точная версия (с --token или по совпадению схемы);
-# VER_HOW — как определено; API_SRC — откуда схема; API_SAME / API_DIFF — сравнение со снимками;
-# SCHEMA_SAVED / SCHEMA_NOTE — сохранена ли новая схема сервера в schemas/
+# Версия продукта подтверждается только авторизованным GET с проверкой TLS.
+ringo_version() {
+  local code body="$FPD/ringo_version.json"
+  [[ -n "$API_TOKEN" ]] || return 0
+  if [[ "$HOST" != https://* || ! "$API_TOKEN" =~ ^[A-Za-z0-9._~+/-]+=*$ ]]; then
+    VERSION_NOTE="для проверки версии нужны HTTPS и токен Ринго"
+    return 0
+  fi
+  code=$(printf 'header = "X-Auth-Token: %s"\n' "$API_TOKEN" |
+    curl -q -s --proto '=https' -m 10 --config - -o "$body" -w '%{http_code}' -- "$HOST/api/v1/version" 2>/dev/null) || {
+    VERSION_NOTE="не удалось выполнить HTTPS-запрос версии"
+    return 0
+  }
+  if [[ "$code" != 200 ]]; then
+    VERSION_NOTE="запрос версии вернул HTTP $code"
+    return 0
+  fi
+  RINGO_VER=$(perl -MJSON::PP=decode_json -0777 -ne '
+    my $value = eval { decode_json($_) };
+    print $value->{version} if ref($value) eq "HASH" && ($value->{version} // "") =~ /\A[0-9]+(?:\.[0-9]+)+\z/;
+  ' "$body")
+  if [[ -n "$RINGO_VER" ]]; then VER_HOW="по /api/v1/version"
+  else VERSION_NOTE="в ответе API нет номера версии Ринго"; fi
+}
+
 detect_ringo() {
-  local code stub fam_probe="" live="$FPD/swagger_live.json" lf match
-  RINGO_FAM=""; RINGO_VER=""; VER_HOW=""; API_SRC="нет"; API_DIFF=""; API_SAME=""; LIVE_SWAGGER=0
+  local code live="$FPD/swagger_live.json" lf match live_ops=""
+  RINGO_FAM=""; RINGO_VER=""; VER_HOW=""; VERSION_NOTE=""
+  API_OPS=""; API_FILE=""; API_RESP=""; API_SRC="нет"; API_SAME=""
   SCHEMA_SAVED=""; SCHEMA_NOTE=""
-
-  # 1. отпечаток по маршруту: PUT /agent/checkin появился в 3.x, в 2.4.4 его нет
-  read -r code _ _ stub <<<"$(probe "/agent/checkin" PUT application/json)"
-  if [[ "$stub" == app ]]; then
-    if route_missing; then fam_probe=2; else fam_probe=3; fi
-  else
-    read -r code _ _ stub <<<"$(probe "/api/v1/auth/session-expired" POST application/json)"
-    if [[ "$stub" == app ]]; then route_missing && fam_probe=2 || fam_probe=3; fi
-  fi
-
-  # 2. схема с сервера
-  code=$(curl -sk -m 20 -o "$live" -w '%{http_code}' "$HOST/api/v1/documentation-json" 2>/dev/null)
-  if [[ "$code" == 200 ]] && head -c 300 "$live" | grep -q '"openapi"\|"swagger"'; then
-    LIVE_SWAGGER=1
-    [[ -n "$OUT_DIR" ]] && cp "$live" "$OUT_DIR/swagger_server.json" 2>/dev/null
-  fi
+  ringo_version
 
   if [[ -n "$SWAGGER_FILE" ]]; then
-    API_OPS="$(swagger_ops "$SWAGGER_FILE")"; API_SRC="$(basename "$SWAGGER_FILE") (--swagger)"; API_FILE="$SWAGGER_FILE"
-  elif (( LIVE_SWAGGER )); then
-    API_OPS="$(swagger_ops "$live")"; API_SRC="с сервера"; API_FILE="$live"
-  fi
-  if [[ -n "$API_OPS" ]]; then
-    grep -qFx "PUT /agent/checkin" <<<"$API_OPS" && RINGO_FAM=3 || RINGO_FAM=2
-    VER_HOW="по схеме API"
-  elif [[ -n "$fam_probe" ]]; then
-    RINGO_FAM="$fam_probe"; VER_HOW="по маршрутам приложения"
-  fi
-
-  # 3. точная версия — только с токеном (метод требует авторизации)
-  if [[ -n "$API_TOKEN" ]]; then
-    RINGO_VER=$(curl -sk -m 10 -H "Authorization: Bearer $API_TOKEN" "$HOST/api/v1/version" 2>/dev/null \
-                | sed -nE 's/.*"version" *: *"([^"]+)".*/\1/p')
-    [[ -n "$RINGO_VER" ]] && VER_HOW="по /api/v1/version"
+    API_OPS="$(swagger_ops "$SWAGGER_FILE")"
+    if [[ -n "$API_OPS" ]]; then
+      API_SRC="$(basename "$SWAGGER_FILE") (--swagger)"; API_FILE="$SWAGGER_FILE"
+    fi
+  else
+    code=$(curl -q -s -m 20 -o "$live" -w '%{http_code}' -- "$HOST/api/v1/documentation-json" 2>/dev/null)
+    [[ "$code" == 200 ]] && live_ops="$(swagger_ops "$live")"
+    if [[ -n "$live_ops" ]]; then
+      API_OPS="$live_ops"; API_SRC="с сервера"; API_FILE="$live"
+    fi
   fi
 
-  # 4. схема сервера против снимков: совпала — знаем снимок (и версию, если она в имени); новая — сохраняем
-  if (( LIVE_SWAGGER )) && [[ -z "$SWAGGER_FILE" ]]; then
-    match="$(schema_match <<<"$API_OPS")"
+  if [[ -n "$RINGO_VER" ]]; then RINGO_FAM="${RINGO_VER%%.*}"
+  elif [[ -n "$API_OPS" ]] && grep -qFx "PUT /agent/checkin" <<<"$API_OPS"; then
+    RINGO_FAM=3; VER_HOW="семейство по операциям API"
+  fi
+
+  if [[ -n "$live_ops" ]]; then
+    match="$(schema_match <<<"$live_ops")"
     if [[ -n "$match" ]]; then
-      API_SAME="совпадает со схемой $(swagger_label "$match")"
-      [[ -z "$RINGO_VER" ]] && is_versioned "$match" && { RINGO_VER="$(swagger_label "$match")"; VER_HOW="по совпадению схемы со снимком"; }
-    else
+      API_SAME="набор операций совпадает со снимком $(swagger_label "$match")"
+    elif (( SAVE_SCHEMA )); then
       save_schema "$live"
     fi
   fi
 
-  # 5. снимок семейства: основная схема, если с сервера не получили; иначе — с чем сравнить новую
-  lf=""; [[ -n "$RINGO_FAM" ]] && lf="$(local_swagger "$RINGO_FAM")"
-  [[ -n "$SCHEMA_SAVED" && "$lf" == "$SCHEMA_SAVED" ]] && lf=""   # с собой не сравниваем
-  if [[ -z "$API_OPS" && -n "$lf" ]]; then
-    API_OPS="$(swagger_ops "$lf")"; API_SRC="локальная $(basename "$lf")"; API_FILE="$lf"
-  elif (( LIVE_SWAGGER )) && [[ -z "$SWAGGER_FILE" && -z "$API_SAME" && -n "$lf" ]]; then
-    local a b plus minus
-    a="$(device_ops <<<"$API_OPS")"; b="$(swagger_ops "$lf" | device_ops)"
-    plus=$(comm -23 <(echo "$a") <(echo "$b") | paste -sd, - | sed 's/,/, /g')
-    minus=$(comm -13 <(echo "$a") <(echo "$b") | paste -sd, - | sed 's/,/, /g')
-    if [[ -n "$plus$minus" ]]; then API_DIFF="против $(basename "$lf"):${plus:+ новые: $plus;}${minus:+ нет: $minus}"
-    else API_DIFF="против $(basename "$lf"): маршруты устройств те же, отличия — в API администратора"; fi
+  if [[ -z "$API_OPS" && -n "$RINGO_VER" ]]; then
+    lf="$SCHEMA_DIR/swagger_$RINGO_VER.json"
+    if [[ -f "$lf" ]]; then
+      API_OPS="$(swagger_ops "$lf")"
+      if [[ -n "$API_OPS" ]]; then API_SRC="локальная $(basename "$lf")"; API_FILE="$lf"; fi
+    fi
   fi
   API_RESP="$(swagger_responses "$API_FILE")"
-  [[ -n "$fam_probe" && -n "$RINGO_FAM" && "$fam_probe" != "$RINGO_FAM" ]] && \
-    VER_HOW="$VER_HOW; маршруты приложения говорят о $fam_probe.x — схема не от этого бэкенда?"
   return 0
 }

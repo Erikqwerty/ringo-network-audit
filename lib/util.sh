@@ -51,3 +51,82 @@ PY
   else return 9; fi
   printf '%s' "$out"
 }
+
+# Состояние Ringo подтверждают оба поля в ответе /health.
+ringo_health_ok() {
+  perl -MJSON::PP=decode_json -0777 -e '
+    my $body = eval { decode_json(<>) };
+    exit !(ref($body) eq "HASH" && ($body->{status} // "") eq "ok" && ($body->{details}{db}{status} // "") eq "up");
+  ' "$1" 2>/dev/null
+}
+
+# Метаданные отчёта хранятся как JSON. Старый формат с %q читается как текст.
+write_metadata() {
+  local file="$1"; shift
+  perl -MJSON::PP=encode_json -MEncode=decode_utf8 -e '
+    my %values;
+    while (@ARGV) { my ($key, $value) = splice(@ARGV, 0, 2); $values{$key} = decode_utf8($value); }
+    print encode_json(\%values), "\n";
+  ' -- "$@" >"$file"
+}
+
+read_metadata() {
+  local base="$1" file; shift
+  if [[ -f "$base.json" ]]; then file="$base.json"
+  elif [[ -f "$base.txt" ]]; then file="$base.txt"
+  else return 1; fi
+  [[ ! -L "$file" ]] || return 1
+  perl -MJSON::PP=decode_json -e '
+    my ($file, @keys) = @ARGV;
+    open my $fh, "<", $file or exit 1;
+    my %values;
+    if ($file =~ /\.json\z/) {
+      local $/;
+      my $parsed = eval { decode_json(<$fh>) };
+      exit 1 unless ref($parsed) eq "HASH";
+      %values = %$parsed;
+      binmode STDOUT, ":encoding(UTF-8)";
+    } else {
+      while (<$fh>) {
+        chomp;
+        next unless /\A([A-Z_]+)=(.*)\z/;
+        my ($key, $value) = ($1, $2);
+        if ($value eq chr(39).chr(39)) { $value = ""; }
+        else { $value =~ s/\\(.)/$1/g; }
+        $values{$key} = $value;
+      }
+    }
+    for my $key (@keys) {
+      next unless exists $values{$key} && defined($values{$key}) && !ref($values{$key});
+      my $value = $values{$key};
+      if ($key =~ /\A(?:RUN_DUR|MON_ROUNDS|M_TIMEOUT)\z/) {
+        next unless $value =~ /\A[0-9]{1,9}\z/;
+        $value = 0 + $value;
+      } elsif ($key eq "M_INTERVAL") {
+        next unless $value =~ /\A[0-9]{1,9}(?:\.[0-9]{1,5})?\z/;
+      }
+      $value =~ s/[\x00-\x1f\x7f]/ /g;
+      print "$key=$value\n";
+    }
+  ' "$file" "$@"
+}
+
+load_metadata() {
+  local values key value
+  values=$(read_metadata "$@") || return 1
+  while IFS='=' read -r key value; do
+    [[ -z "$key" ]] || printf -v "$key" '%s' "$value"
+  done <<<"$values"
+}
+
+report_dir_safe() {
+  [[ -d "$1" ]] || return 1
+  local unsafe
+  unsafe=$(find -P "$1" ! -type d ! -type f -print -quit) || return 1
+  [[ -z "$unsafe" ]]
+}
+
+report_log_path() {
+  local file="$1/${2##*/}"
+  [[ -f "$file" && ! -L "$file" ]] && printf '%s\n' "$file"
+}

@@ -105,7 +105,7 @@ render_module() { # лог, префикс
     match(l, /^\[( OK |INFO|WARN|FAIL)\]/) { b = trim(substr(l, 2, 4)); row(tolower(b), trim(substr(l, 7))); next }
     index(l, "↳ подробнее: ") == 1 {             # ссылка на подробности — не заметка, а содержимое окна «Подробнее»
       prev_sub = 1; f = substr(l, length("↳ подробнее: ") + 1)
-      if (rowopen) print det_html(LD "/" f)
+      if (rowopen && f ~ /^details\/(ringo|apple)\/[0-9]+\.txt$/) print det_html(LD "/" f)
       next
     }
     index(l, "↳") == 1 {
@@ -229,8 +229,7 @@ HTML
   printf '<span class="status"><span class="dot"></span>%s</span>\n' "$verdict_txt"
   printf '<h1>%s</h1>\n' "$( [[ -n "$RINGO_URL" ]] && html_esc <<<"$(host_of "$RINGO_URL")" || echo "Сеть Apple MDM" )"
   printf '<ul class="facts"><li>Дата <b>%s</b></li><li>Длительность <b>%s</b></li><li>Запущено на <b>%s</b></li><li>Модулей <b>%d</b></li></ul>\n' \
-    "$RUN_DATE" "$dur" "$hostn" "$(( ${#RESULTS[@]} + DO_MON ))"
-  printf '<div class="cmd">$ %s %s</div>\n' "$(basename "$0")" "$(html_esc <<<"${ORIG_ARGS:-(меню)}")"
+    "$(html_esc <<<"$RUN_DATE")" "$dur" "$hostn" "$(( ${#RESULTS[@]} + DO_MON ))"
   printf '</div>'
   if (( total > 0 )); then
     printf '<div class="ring" style="--p1:%s;--p2:%s;--p3:%s" role="img" aria-label="OK %d, INFO %d, WARN %d, FAIL %d"><span><b>%d</b>проверок</span></div>' \
@@ -264,7 +263,7 @@ HTML
     printf '<div class="mbody">\n'
     render_module "$log" "m$mi"
     printf '<details class="raw"><summary>Полный вывод модуля · <code>%s</code></summary><div class="rawbox"><button class="copy" type="button">Копировать</button><pre>%s</pre></div></details>\n' \
-      "$(basename "$log")" "$(html_esc <"$log")"
+      "$(html_esc <<<"$(basename "$log")")" "$(html_esc <"$log")"
     printf '</div></article>\n'
   done
 
@@ -274,7 +273,7 @@ HTML
     printf '<article class="module" id="mon" data-name="Мониторинг"><header><h2>Мониторинг</h2><span class="pill %s">%s</span></header>\n' \
       "$( (( mon_issue )) && echo warn || echo ok)" "$( (( mon_issue )) && echo "были потери" || echo "без потерь")"
     printf '<div class="mbody"><dl class="meta"><div><dt>Период</dt><dd>%s — %s</dd></div><div><dt>Проб на цель</dt><dd>не меньше %d</dd></div><div><dt>Интервал / таймаут</dt><dd>%s с / %s с</dd></div><div><dt>Целей</dt><dd>%d</dd></div></dl>\n' \
-      "$MON_STARTED" "$MON_ENDED" "$MON_ROUNDS" "$M_INTERVAL" "$M_TIMEOUT" "${#MON_T[@]}"
+      "$(html_esc <<<"$MON_STARTED")" "$(html_esc <<<"$MON_ENDED")" "$MON_ROUNDS" "$M_INTERVAL" "$M_TIMEOUT" "${#MON_T[@]}"
     printf '<div class="mgrid">\n'
     for ((i=0; i<${#MON_T[@]}; i++)); do
       [[ -s "$MON_DIR/t$i.log" ]] || continue
@@ -303,7 +302,7 @@ HTML
       local t rnd st dt
       while IFS='|' read -r t rnd tg st dt; do
         printf '<tr class="%s"><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>\n' \
-          "$([[ $st == fail ]] && echo fail || echo warn)" "$t" "$((10#$rnd))" "$(html_esc <<<"$tg")" "$([[ $st == err ]] && echo "ошибка 5xx" || { [[ $tg == ws:* ]] && echo "разрыв" || echo "нет ответа"; })" "$(html_esc <<<"$dt")"
+          "$([[ $st == fail ]] && echo fail || echo warn)" "$(html_esc <<<"$t")" "$((10#$rnd))" "$(html_esc <<<"$tg")" "$([[ $st == err ]] && echo "ошибка сервиса" || { [[ $tg == ws:* ]] && echo "разрыв" || echo "нет ответа"; })" "$(html_esc <<<"$dt")"
       done <<<"$ev"
       printf '</tbody></table></div></details>\n'
     else

@@ -14,9 +14,8 @@ if (( ${#NODE_ARR[@]} < 2 )); then
   return 0
 fi
 
-# ключевые запросы устройств и агента: «метод путь content-type»
-NODE_REQ=("GET /scep?operation=GetCACaps -" "PUT /mdm/checkin application/x-apple-aspen-mdm-checkin"
-          "GET /agent/manifest -" "GET /socket.io/?EIO=${EIO:-4}&transport=polling -")
+# Запросы чтения к каждому узлу.
+NODE_REQ=("/health" "/scep?operation=GetCACaps" "/agent/manifest" "/socket.io/?EIO=4&transport=polling")
 node_src() { # ip -> откуда адрес
   local s=""
   [[ " ${DNS_SYS:-} " == *" $1 "* ]] && s="системный DNS"
@@ -24,7 +23,7 @@ node_src() { # ip -> откуда адрес
   echo "${s:-адрес подключения}"
 }
 node_probe() { # ip -> N_CERT, N_END, N_SRV, N_CODES, N_ERR
-  local ip="$1" r m p ct c pem a=()
+  local ip="$1" p c pem
   N_CERT=""; N_END=""; N_SRV=""; N_CODES=""; N_ERR=""
   pem=$(with_timeout 10 openssl s_client -connect "$ip:$SRV_PORT" -servername "$HN" </dev/null 2>/dev/null \
         | awk '/-----BEGIN CERTIFICATE-----/{c=1} c{print} /-----END CERTIFICATE-----/{exit}')
@@ -35,9 +34,8 @@ node_probe() { # ip -> N_CERT, N_END, N_SRV, N_CODES, N_ERR
   det_sec "Узел $ip ($(node_src "$ip"))"
   det_cmd openssl s_client -connect "$ip:$SRV_PORT" -servername "$HN"
   det_kv "Сертификат" "${N_CERT:+SHA-256 …$N_CERT, до $N_END}"
-  for r in "${NODE_REQ[@]}"; do
-    read -r m p ct <<<"$r"; a=(); [[ "$m" != GET ]] && a=(-X "$m" -H "Content-Type: $ct" --data-binary "")
-    c=$(curl -sk -m 10 --resolve "$HN:$SRV_PORT:$ip" ${a[@]+"${a[@]}"} -o /dev/null -D "$TMP.nh" -w '%{http_code}' "https://$HN:$SRV_PORT$p" 2>/dev/null)
+  for p in "${NODE_REQ[@]}"; do
+    c=$(curl -sk -m 10 --resolve "$HN:$SRV_PORT:$ip" -o /dev/null -D "$TMP.nh" -w '%{http_code}' "https://$HN:$SRV_PORT$p" 2>/dev/null)
     [[ -z "$N_SRV" ]] && N_SRV=$(sed -nE 's/^[Ss]erver: *([^[:cntrl:]]*).*/\1/p' "$TMP.nh" 2>/dev/null | head -1)
     det_cmd curl -sk -m 10 --resolve "$HN:$SRV_PORT:$ip" ${a[@]+"${a[@]}"} "https://$HN:$SRV_PORT$p"
     det_text "→ ${c:-000}"

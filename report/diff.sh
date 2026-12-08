@@ -28,7 +28,9 @@ diff_rows() { # лог
     l ~ /^Вердикт по ключевым/ { flush(); sec = l; next }
     match(l, /^\[( OK |INFO|WARN|FAIL)\]/) { flush(); st = trim(substr(l, 2, 4)); txt = trim(substr(l, 7)); gsub(/ +/, " ", txt); next }
     index(l, "↳ подробнее: ") == 1 && st != "" {
-      f = LD "/" substr(l, length("↳ подробнее: ") + 1)
+      f = substr(l, length("↳ подробнее: ") + 1)
+      if (f !~ /^details\/(ringo|apple)\/[0-9]+\.txt$/) next
+      f = LD "/" f
       if ((getline t < f) > 0 && t ~ /^# /) title = substr(t, 3); close(f)
       next
     }
@@ -44,8 +46,7 @@ diff_log_of() { # папка запуска, модуль -> путь к лог�
   [[ -f "$f" ]] || return 0
   while IFS='|' read -r name log _; do
     [[ "$name" == "$2" ]] || continue
-    [[ -f "$log" ]] || log="$1/$(basename "$log")"
-    [[ -f "$log" ]] && echo "$log"; return 0
+    report_log_path "$1" "$log" || true; return 0
   done <"$f"
 }
 diff_label() { # папка запуска -> короткая подпись (хост · режим · дата)
@@ -54,7 +55,7 @@ diff_label() { # папка запуска -> короткая подпись (�
   if [[ -n "$log" ]]; then
     host=$(sed -nE 's/^ *Хост: *//p' "$log" | head -1); mode=$(sed -nE 's/^ *Режим: *//p' "$log" | head -1)
   fi
-  date=$( [[ -f "$1/run.txt" ]] && sed -nE "s/^RUN_DATE=//p" "$1/run.txt" | tr -d "\\\\'" )
+  date=$(read_metadata "$1/run" RUN_DATE | sed -n 's/^RUN_DATE=//p')
   echo "${host:-$(basename "$1")}${mode:+ · $mode}${date:+ · $date}"
 }
 

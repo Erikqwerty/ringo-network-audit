@@ -82,15 +82,13 @@ echo "▸ modules/ringo/lib (без сети)"
   check "заглушки прокси распознаются" 'grep -Eqi "$PLACEHOLDER_RE" <<<"letsencrypt-nginx-proxy-companion" && grep -Eqi "$PLACEHOLDER_RE" <<<"TRAEFIK DEFAULT CERT" && ! grep -Eqi "$PLACEHOLDER_RE" <<<"mdm.example.com"'
   check "net_hint: таймаут на TLS" '[[ "$(net_hint 28 tls)" == *ServerHello* ]]'
   check "stub_rc: разбор сигнатуры" '[[ "$(stub_rc curl-rc28:tls)" == "28 tls" ]]'
-  check "local_swagger: 3.x" '[[ "$(basename "$(local_swagger 3)")" == swagger_3.x.json ]]'
-  check "local_swagger: 2.x" '[[ "$(basename "$(local_swagger 2)")" == swagger_2.4.4.json ]]'
   check "swagger_label" '[[ "$(swagger_label x/swagger_2.4.4.json)" == 2.4.4 ]]'
   OPS3="$(swagger_ops "$SCHEMA_DIR/swagger_3.x.json")"; OPS2="$(swagger_ops "$SCHEMA_DIR/swagger_2.4.4.json")"
   check "swagger_ops: 3.x содержит PUT /agent/checkin" 'grep -qFx "PUT /agent/checkin" <<<"$OPS3"'
   check "swagger_ops: 2.4.4 без PUT /agent/checkin" '! grep -qFx "PUT /agent/checkin" <<<"$OPS2"'
   check "swagger_ops: оба метода /scep" '[[ $(grep -c " /scep$" <<<"$OPS3") == 2 ]]'
   API_OPS="$OPS2"
-  check "api_has / api_known" 'api_has "PUT /mdm/checkin" && ! api_has "PUT /agent/connect" && ! api_known "GET /api/v1/documentation-json"'
+  check "api_has: метод и путь" 'api_has "PUT /mdm/checkin" && ! api_has "PUT /agent/connect"'
   API_RESP="$(swagger_responses "$SCHEMA_DIR/swagger_3.x.json")"
   SCHEMA_DIR="$ROOT/schemas"   # known_responses.tsv — настоящая, она в репозитории
   check "resp_explain: известный ответ (403 на check-in — устройство не найдено)" \
@@ -101,17 +99,133 @@ echo "▸ modules/ringo/lib (без сети)"
   # снимки схем: выбор, совпадение, сохранение новой (во временной папке)
   SCHEMA_DIR="$(mktemp -d)"; cp "$FIX"/schemas/*.json "$SCHEMA_DIR/"
   cp "$FIX/schemas/swagger_2.4.4.json" "$SCHEMA_DIR/swagger_2.x_20260101_deadbeef.json"
-  check "local_swagger: точная версия важнее авто-снимка" '[[ "$(basename "$(local_swagger 2)")" == swagger_2.4.4.json ]]'
   check "schema_match: точная версия важнее авто-снимка" '[[ "$(basename "$(schema_match <<<"$OPS2")")" == swagger_2.4.4.json ]]'
   check "schema_match: новой схемы среди снимков нет" '[[ -z "$(schema_match <<<"$OPS3"$'"'"'\nGET /new/route'"'"')" ]]'
   SAVE_SCHEMA=1; HN=mdm.example.com; RINGO_FAM=3; RINGO_VER=""
   save_schema "$FIX/schemas/swagger_3.x.json"
   check "save_schema: без версии — swagger_3.x_<дата>_<хеш>.json" '[[ "$(basename "$SCHEMA_SAVED")" =~ ^swagger_3\.x_[0-9]{8}_[0-9a-f]{8}\.json$ ]]'
   RINGO_VER=3.2.0; save_schema "$FIX/schemas/swagger_3.x.json"
-  check "save_schema: с версией — swagger_3.2.0.json, и она главная в семействе" '[[ "$(basename "$SCHEMA_SAVED")" == swagger_3.2.0.json && "$(local_swagger 3)" == "$SCHEMA_SAVED" ]]'
+  check "save_schema: снимок с подтверждённой версией" '[[ "$(basename "$SCHEMA_SAVED")" == swagger_3.2.0.json ]]'
   HN=components; save_schema "$FIX/schemas/swagger_3.x.json"
   check "save_schema: схему с именем сервера внутри не сохраняет" '[[ -z "$SCHEMA_SAVED" && "$SCHEMA_NOTE" == *"имя сервера"* ]]'
   rm -rf "$SCHEMA_DIR"
+  exit "$FAILS"
+); r=$?; FAILS=$((FAILS + r))
+
+echo "▸ Ringo 3.2: версия и HTTP-вердикты без сети"
+(
+  . "$ROOT/lib/util.sh"
+  . "$ROOT/modules/ringo/lib/http.sh"
+  . "$ROOT/modules/ringo/lib/api.sh"
+  . "$ROOT/modules/ringo/lib/endpoints.sh"
+  . "$ROOT/modules/ringo/lib/net.sh"
+  FPD="$(mktemp -d)"; trap 'rm -rf "$FPD"' EXIT
+  TMP="$FPD/body"; SCHEMA_DIR="$FPD"; CHECK_SCEP_PROXY=0; SAVE_SCHEMA=0
+  HOST=https://example.invalid; API_TOKEN=test-credential; SWAGGER_FILE=""
+  VERSION_CODE=200; SWAGGER_CODE=401
+  # Эмулятор проверяет HTTPS, передачу заголовка через stdin и отсутствие токена в argv.
+  curl() {
+    local output="" arg last="" request_header flags=" $* "
+    while (( $# )); do
+      arg=$1; shift
+      if [[ "$arg" == -o ]]; then output=$1; shift; fi
+      last=$arg
+    done
+    case "$last" in
+      */api/v1/version)
+        [[ "$flags" != *" -k "* && "$flags" != *test-credential* && "$flags" == *" --proto =https "* ]] || return 1
+        IFS= read -r request_header
+        [[ "$request_header" == 'header = "X-Auth-Token: test-credential"' ]] || return 1
+        printf '{"version":"3.2"}' >"$output"
+        printf '%s' "$VERSION_CODE" ;;
+      */api/v1/documentation-json)
+        cp "$SCHEMA_DIR/swagger_3.2.json" "$output"
+        printf '%s' "$SWAGGER_CODE" ;;
+      *) return 1 ;;
+    esac
+  }
+  printf '{"openapi":"3.0.0","info":{"version":"1.0.0"},"paths":{"/agent/checkin":{"put":{}},"/api/v1/self-service/branding":{"get":{}}}}' >"$SCHEMA_DIR/swagger_3.2.json"
+  detect_ringo
+  check "закрытый Swagger: версия подтверждена токеном, снимок выбран точно" \
+    '[[ "$RINGO_VER" == 3.2 && "$API_SRC" == "локальная swagger_3.2.json" ]] && api_has "GET /api/v1/self-service/branding"'
+  VERSION_CODE=401; SWAGGER_CODE=200; detect_ringo
+  check "совпадение операций Swagger не выдаётся за версию продукта" \
+    '[[ -z "$RINGO_VER" && "$VERSION_NOTE" == *401* && "$RINGO_FAM" == 3 && "$API_SAME" == *3.2* ]]'
+  HOST=http://example.invalid; detect_ringo
+  check "токен не отправляется по HTTP" '[[ -z "$RINGO_VER" && "$VERSION_NOTE" == *HTTPS* ]]'
+
+  endpoints_init
+  check "разрешённый список содержит только GET, включая health и новый Self Service" \
+    'printf "%s\n" "${ENDPOINTS[@]}" | awk -F"|" '\''$1 != "GET" {exit 1} $2 == "/health" {health=1} $2 == "/api/v1/self-service/branding" {branding=1} END{if (!health || !branding) exit 1}'\'''
+  path=/agent/manifest; public=1; INTERNAL=1; stub="-"; size=10
+  code=302; endpoint_verdict
+  check "HTTP 302 — перенаправление" '[[ "$status" == INFO && "$verdict" == *перенаправление* ]]'
+  code=400; endpoint_verdict
+  check "HTTP 400 неизвестного происхождения — предупреждение" '[[ "$status" == WARN ]]'
+  code=401; endpoint_verdict
+  check "HTTP 401 на открытом маршруте пакета — предупреждение" '[[ "$status" == WARN ]]'
+  path=/api/v1/self-service/branding; stub=app; endpoint_verdict
+  check "HTTP 401 от приложения на защищённом эндпоинте — требуется авторизация" '[[ "$status" == INFO && "$verdict" == *авторизации* ]]'
+  path=/health; code=200; stub="-"
+  printf '{"status":"ok","details":{"db":{"status":"up"}}}' >"$TMP"
+  endpoint_verdict
+  check "health подтверждает ответ backend и PostgreSQL" '[[ "$status" == OK ]]'
+  printf '{"status":"error","details":{"db":{"status":"down"}}}' >"$TMP"
+  endpoint_verdict
+  check "HTTP 200 с недоступной БД — FAIL" '[[ "$status" == FAIL ]]'
+  : >"$TMP"; endpoint_verdict
+  check "пустой HTTP 200 в health — FAIL" '[[ "$status" == FAIL ]]'
+  printf '<html>"statusCode":400</html>' >"$TMP"
+  check "упоминание statusCode в HTML не подтверждает ответ приложения" '! app_status 400'
+  exit "$FAILS"
+); r=$?; FAILS=$((FAILS + r))
+
+echo "▸ отчёт: новый формат и чтение старых результатов"
+(
+  . "$ROOT/lib/util.sh"
+  OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+  write_metadata "$OUT/run.json" RUN_DATE '8 декабря 2026' RUN_DUR 18 UNKNOWN ignored
+  load_metadata "$OUT/run" RUN_DATE RUN_DUR
+  check "метаданные JSON сохраняют UTF-8 и числовые поля" '[[ "$RUN_DATE" == "8 декабря 2026" && "$RUN_DUR" == 18 && -z "${UNKNOWN:-}" ]]'
+  printf '%s\n' 'RUN_DATE=2026-12-08\ 11:10:22' 'RUN_DUR=17' 'OUTSIDE=не\ для\ отчёта' >"$OUT/legacy.txt"
+  check "старый формат читается как значения по списку полей" \
+    '[[ "$(read_metadata "$OUT/legacy" RUN_DATE RUN_DUR)" == $'\''RUN_DATE=2026-12-08 11:10:22\nRUN_DUR=17'\'' ]]'
+  printf '%s\n' 'RUN_DUR=not-a-number' >"$OUT/invalid.txt"
+  check "некорректное числовое поле игнорируется" '[[ -z "$(read_metadata "$OUT/invalid" RUN_DUR)" ]]'
+  cp "$FIX/ringo_sample.txt" "$OUT/ringo.txt"
+  printf 'Ringo MDM: эндпоинты|/some/old/path/ringo.txt|1|0 0 0 0|\n' >"$OUT/results.txt"
+  bash "$ROOT/audit.sh" --rebuild "$OUT" --no-open >/dev/null
+  check "пересборка отчёта после переноса папки" '[[ -s "$OUT/report.html" ]] && grep -q "8 декабря 2026" "$OUT/report.html"'
+  ln -s "$OUT/ringo.txt" "$OUT/link.txt"
+  check "папка с симлинком отклоняется" '! report_dir_safe "$OUT"'
+  exit "$FAILS"
+); r=$?; FAILS=$((FAILS + r))
+
+echo "▸ режим полного прогона и выдержка WebSocket без сети"
+(
+  OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+  mkdir -p "$OUT/modules/ringo" "$OUT/modules/apple" "$OUT/modules/monitor"
+  cp "$ROOT/audit.sh" "$OUT/audit.sh"
+  ln -s "$ROOT/lib" "$OUT/lib"; ln -s "$ROOT/report" "$OUT/report"
+  printf '#!/usr/bin/env bash\nprintf "Аргумент: %%s\\n" "$@"\n' >"$OUT/modules/ringo/run.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$OUT/modules/apple/run.sh"
+  printf 'DO_MON=0\n' >"$OUT/modules/monitor/monitor.sh"
+  bash "$OUT/audit.sh" --full https://example.invalid --no-waf-probe --report "$OUT/run/report.html" --no-open >/dev/null
+  check "полный прогон без флага DPI пропускает активную проверку пути" \
+    'grep -q "Аргумент: --ws-hold" "$OUT/run/ringo.txt" && ! grep -q -- "--dpi" "$OUT/run/ringo.txt"'
+  before="$(cat "$OUT/run/results.txt")"
+  bash "$OUT/audit.sh" --rebuild "$OUT/run" --ringo https://example.invalid --no-open >/dev/null
+  check "пересборка не запускает сетевые модули даже при переданном --ringo" \
+    '[[ "$(cat "$OUT/run/results.txt")" == "$before" ]]'
+  WS_LOG="$OUT/ws.txt"
+  printf '%s\n' 'start 1' 'open 1 32 25 20' 'ns 1 error' 'end 1 close:1000 45 1' \
+    'start 2' 'open 2 32 25 20' 'ns 2 error' 'end 2 close:1000 45 1' \
+    'start 3' 'open 3 32 25 20' 'end 3 done 30 1' >"$WS_LOG"
+  . "$ROOT/lib/ui.sh"; . "$ROOT/lib/detail.sh"
+  WS_PID=2147483647; WS_HOLD=120; DET=""
+  result="$(. "$ROOT/modules/ringo/checks/75_ws_hold/10_result.sh")"
+  check "несколько сессий отражаются раздельно, суммарная длительность не даёт OK" \
+    '[[ "$result" == *INFO*"45 с за 120 с"* && "$result" != *"[ OK ]"* ]]'
   exit "$FAILS"
 ); r=$?; FAILS=$((FAILS + r))
 
